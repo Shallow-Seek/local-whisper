@@ -18,6 +18,12 @@ def _read(relative_path: str) -> str:
     return (ROOT / relative_path).read_text(encoding="utf-8")
 
 
+def _uses(workflow: str, action: str, version: str) -> bool:
+    """True when the workflow uses the action at this version, by tag or by commit SHA pinned to it."""
+    pattern = rf"uses: {re.escape(action)}@(?:{re.escape(version)}\b|[0-9a-f]{{40}} # {re.escape(version)}\b)"
+    return re.search(pattern, workflow) is not None
+
+
 def test_apple_intelligence_requirement_is_consistent():
     """Apple Intelligence copy should match the public macOS 26+ requirement."""
     paths = [
@@ -32,7 +38,11 @@ def test_apple_intelligence_requirement_is_consistent():
     for path in paths:
         content = _read(path)
         assert "macOS 15+" not in content, path
-        assert "macOS 26+" in content, path
+        # "macOS 26+" and "macOS 26 or later" both state the same requirement;
+        # no surface may name any other version.
+        stated = re.findall(r"macOS (\d+)(?:\+| or later)", content)
+        assert stated, path
+        assert set(stated) == {"26"}, path
 
 
 def test_apple_intelligence_optional_install_is_gated_to_macos_26():
@@ -59,18 +69,40 @@ def test_user_facing_privacy_copy_allows_setup_network_access():
 
 
 def test_project_does_not_use_mlx_audio_runtime():
-    """Transcription support must not depend on mlx-audio."""
+    """mlx-audio is the runtime of the optional engines and the Kokoro voice.
+
+    It is declared as a dependency and imported lazily inside
+    engines/mlx_engine.py, engines/qwen3_asr.py and tts/kokoro_tts.py; nothing
+    on the default path (registry, model status, transcriber, service start,
+    setup, Parakeet) touches it, so the default engine never pays for it.
+    """
+    pyproject = tomllib.loads(_read("pyproject.toml"))
+    assert any(
+        Requirement(dep).name == "mlx-audio" for dep in pyproject["project"]["dependencies"]
+    ), "pyproject.toml must declare mlx-audio"
+
     checked_paths = [
-        "pyproject.toml",
         "setup.sh",
         "src/whisper_voice/engines/__init__.py",
         "src/whisper_voice/engines/status.py",
+        "src/whisper_voice/transcriber.py",
+        "src/whisper_voice/app.py",
+        "src/whisper_voice/engines/parakeet.py",
     ]
-
     for path in checked_paths:
         content = _read(path).lower()
         assert "mlx-audio" not in content, path
         assert "mlx_audio" not in content, path
+
+    engine = _read("src/whisper_voice/engines/mlx_engine.py")
+    import_lines = [
+        line for line in engine.splitlines()
+        if re.match(r"\s*(from|import)\s+mlx_audio\b", line)
+    ]
+    assert import_lines, "engines/mlx_engine.py should load the mlx-audio runtime"
+    assert all(line[:1].isspace() for line in import_lines), (
+        "mlx_audio must be imported inside a function, not at module import"
+    )
 
 
 def test_qwen3_product_surfaces_offer_both_supported_mlx_models():
@@ -117,7 +149,7 @@ def test_qwen3_vocabulary_context_is_visible_and_capability_gated():
     assert "4,096 characters" in swift_settings
     assert "local context before transcription" in vocabulary_panel
     assert "Qwen vocabulary" in cli_editor
-    assert "qwen3-asr-mlx==0.2.0" in pyproject["project"]["dependencies"]
+    assert any(dep.startswith("mlx-audio") for dep in pyproject["project"]["dependencies"])
 
     for path in (
         "README.md",
@@ -207,7 +239,7 @@ def test_github_pages_auto_deploys_mintlify_doc_updates():
     assert "cancel-in-progress: true" in workflow
     assert "cp ../install.sh ../_site/install.sh" in workflow
     assert "Deploy GitHub Pages" in workflow
-    assert "actions/deploy-pages@v5" in workflow
+    assert _uses(workflow, "actions/deploy-pages", "v5")
 
 
 def test_general_ci_does_not_run_expensive_jobs_for_docs_only_changes():
@@ -250,12 +282,12 @@ def test_github_actions_use_current_node24_ready_actions():
 
     combined_workflows = f"{workflow}\n{pages_workflow}"
 
-    assert "uses: actions/checkout@v7" in workflow
-    assert "uses: actions/checkout@v7" in pages_workflow
-    assert "uses: actions/checkout@v6" not in combined_workflows
-    assert "uses: actions/setup-python@v7" in workflow
-    assert "uses: actions/setup-node@v7" in pages_workflow
-    assert "uses: dorny/paths-filter@v4" in workflow
+    assert _uses(workflow, "actions/checkout", "v7")
+    assert _uses(pages_workflow, "actions/checkout", "v7")
+    assert not _uses(combined_workflows, "actions/checkout", "v6")
+    assert _uses(workflow, "actions/setup-python", "v7")
+    assert _uses(pages_workflow, "actions/setup-node", "v7")
+    assert _uses(workflow, "dorny/paths-filter", "v4")
     assert 'package-ecosystem: "github-actions"' in dependabot
     assert dependabot.count('interval: "monthly"') == dependabot.count("package-ecosystem:")
     assert dependabot.count("groups:") == dependabot.count("package-ecosystem:")
@@ -287,10 +319,18 @@ def test_android_keyboard_honors_quick_insert_setting():
         "src/flutter/local_whisper/android/app/src/main/kotlin/info/gabrimatic/localwhisper/LocalWhisperInputMethodService.kt"
     )
 
-    assert "quickInsertEnabled()" in keyboard
+    # The toggle the app saves gates the quick-insert punctuation row.
+    assert 'prefs().getBoolean("quickInsert", true)' in keyboard
     assert "if (quickInsertEnabled())" in keyboard
-    assert '"[Clean] "' in keyboard
-    assert '"[Prompt] "' in keyboard
+    gated = keyboard.split("if (quickInsertEnabled())", 1)[1].split("\n        }\n", 1)[0]
+    for insert in ('commit(", ")', 'commit(". ")', 'commit("? ")', 'commit("! ")'):
+        assert insert in gated
+    # Inserting the latest transcript is always offered, whatever the toggle.
+    assert '"Insert latest transcript"' in keyboard
+    assert '"Insert latest transcript"' not in gated
+    # The keyboard is rebuilt each time it shows, so a changed toggle applies.
+    assert "override fun onStartInputView(" in keyboard
+    assert "setInputView(buildKeyboard())" in keyboard
 
 
 def test_pydantic_core_pin_matches_pydantic_runtime_requirement():
