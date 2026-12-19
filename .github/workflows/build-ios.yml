@@ -6,12 +6,12 @@ on:
     branches: [main]
     paths:
       - "src/flutter/local_whisper/**"
-      - ".github/workflows/ios-ipa.yml"
+      - ".github/workflows/build-ios.yml"
   pull_request:
     branches: [main]
     paths:
       - "src/flutter/local_whisper/**"
-      - ".github/workflows/ios-ipa.yml"
+      - ".github/workflows/build-ios.yml"
 
 permissions:
   contents: read
@@ -75,7 +75,28 @@ jobs:
           done
 
       - name: Build unsigned iPhone Application
-        run: flutter build ios --release --no-codesign
+        # Flutter hides Xcode's errors behind a generic "Development Team"
+        # hint, so keep the verbose log and print its error lines on failure.
+        run: |
+          set -o pipefail
+          if ! flutter build ios --release --no-codesign --verbose > "$RUNNER_TEMP/flutter-build.log" 2>&1; then
+            echo "::group::Error lines"
+            grep -nE "error:|Error:|Error \(Xcode\)|Command .* failed|BUILD FAILED|\*\* .* FAILED" "$RUNNER_TEMP/flutter-build.log" | grep -v "^.*warning:" | head -150 || true
+            echo "::endgroup::"
+            echo "::group::Last 150 lines"
+            tail -150 "$RUNNER_TEMP/flutter-build.log"
+            echo "::endgroup::"
+            exit 1
+          fi
+          tail -20 "$RUNNER_TEMP/flutter-build.log"
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-build-log
+          path: ${{ runner.temp }}/flutter-build.log
+          if-no-files-found: ignore
 
       - name: Package unsigned IPA
         run: |
