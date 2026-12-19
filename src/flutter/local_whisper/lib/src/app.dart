@@ -180,6 +180,8 @@ class _AppControllerState extends State<AppController>
   RecorderPhase _phase = RecorderPhase.idle;
   NativeSpeechStatus _nativeStatus = const NativeSpeechStatus.unknown();
   NativeSpeechResult? _lastResult;
+  // Request id of the keyboard 🎤 tap the current recording answers.
+  String? _keyboardDictationId;
   KeyboardSetupStatus _keyboardStatus = const KeyboardSetupStatus.unknown();
   String? _error;
   double _level = 0;
@@ -245,6 +247,9 @@ class _AppControllerState extends State<AppController>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isIOS) {
+      _setup.listenForDictationRequests(_takeKeyboardDictation);
+    }
     _levelSubscription = _speech.levelStream.listen((level) {
       if (mounted && _phase == RecorderPhase.recording) {
         setState(() => _level = level);
@@ -296,6 +301,29 @@ class _AppControllerState extends State<AppController>
     if (state == AppLifecycleState.resumed && _bootstrapped) {
       unawaited(_refreshSystemStatus());
     }
+    if (state == AppLifecycleState.resumed && Platform.isIOS) {
+      unawaited(_takeKeyboardDictation());
+    }
+  }
+
+  /// Starts recording for a 🎤 tap on the Local Whisper keyboard. The
+  /// request waits on the native side until setup is done and the app is in
+  /// the foreground, where the microphone can start.
+  Future<void> _takeKeyboardDictation() async {
+    if (!_bootstrapped || _showOnboarding) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final String? id;
+    try {
+      id = await _setup.takePendingDictation();
+    } catch (_) {
+      return;
+    }
+    if (id == null || id.isEmpty || !mounted) return;
+    _keyboardDictationId = id;
+    setState(() => _tabIndex = 0);
+    if (_phase != RecorderPhase.recording) await _startRecording();
   }
 
   Future<void> _refreshSystemStatus() async {
@@ -384,6 +412,7 @@ class _AppControllerState extends State<AppController>
       });
       await _syncKeyboardSettings(normalizedSettings);
       unawaited(_prepareModel(_selectedModel, atLaunch: true));
+      if (Platform.isIOS) unawaited(_takeKeyboardDictation());
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -765,8 +794,12 @@ class _AppControllerState extends State<AppController>
       _error = null;
     });
     final isRemote = pending.model.runtime == ModelRuntime.remote;
+    // WhisperKit and Apple Speech hold iOS background time natively; Sherpa
+    // ONNX packs transcribe in Dart, so hold it here.
     final background = isRemote
         ? await _setup.beginBackgroundWork('Sending the recording')
+        : Platform.isIOS && pending.model.runtime == ModelRuntime.sherpaOnnx
+        ? await _setup.beginBackgroundWork('Transcribing')
         : null;
     // Android keeps the app alive in the background until the text is saved.
     final transcriptionWork = await _setup.beginTranscriptionWork();
@@ -842,6 +875,15 @@ class _AppControllerState extends State<AppController>
         }
       }
       unawaited(_deleteFile(pending.audio.path));
+      // A recording started from the keyboard's 🎤 key goes back to it.
+      final keyboardId = _keyboardDictationId;
+      if (keyboardId != null) {
+        _keyboardDictationId = null;
+        try {
+          await _setup.completeDictation(id: keyboardId, text: polished);
+          notice = 'Sent to the keyboard. Tap ◀ at the top left to go back.';
+        } catch (_) {}
+      }
       if (!mounted || run != _transcriptionRun) return;
       setState(() {
         _pending = null;
@@ -876,6 +918,7 @@ class _AppControllerState extends State<AppController>
     if (_phase != RecorderPhase.processing || _pending == null) return;
     final pending = _pending!;
     _transcriptionRun += 1;
+    _keyboardDictationId = null;
     if (pending.model.runtime == ModelRuntime.remote) {
       _remote.cancel();
     } else {
@@ -910,6 +953,7 @@ class _AppControllerState extends State<AppController>
   }
 
   Future<void> _cancelRecording({String? message}) async {
+    _keyboardDictationId = null;
     _maxDurationTimer?.cancel();
     _recordingTicker?.cancel();
     try {
@@ -1392,7 +1436,7 @@ class _AppControllerState extends State<AppController>
   Future<void> _prepareModel(LocalModel model, {bool atLaunch = false}) async {
     if (!_canRecordWithModel(model)) return;
     final needsPreparation =
-        (Platform.isAndroid && model.runtime == ModelRuntime.sherpaOnnx) ||
+        model.runtime == ModelRuntime.sherpaOnnx ||
         (Platform.isIOS && model.runtime == ModelRuntime.whisperKit);
     if (!needsPreparation || _preparingModels.contains(model.id)) return;
     if (atLaunch &&

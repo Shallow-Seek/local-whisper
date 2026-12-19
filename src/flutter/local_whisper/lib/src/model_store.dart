@@ -157,7 +157,7 @@ class ModelStore {
       state: ModelInstallState.notInstalled,
       runtime: ModelRuntime.sherpaOnnx,
       minimumIosMajor: 14,
-      platforms: {ModelPlatform.android},
+      platforms: {ModelPlatform.android, ModelPlatform.ios},
       sources: [
         ModelSource(
           repoId: 'csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8',
@@ -190,7 +190,7 @@ class ModelStore {
       state: ModelInstallState.notInstalled,
       runtime: ModelRuntime.sherpaOnnx,
       minimumIosMajor: 14,
-      platforms: {ModelPlatform.android},
+      platforms: {ModelPlatform.android, ModelPlatform.ios},
       sources: [
         ModelSource(
           repoId: 'csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25',

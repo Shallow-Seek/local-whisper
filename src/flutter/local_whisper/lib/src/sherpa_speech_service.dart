@@ -343,10 +343,23 @@ Future<Map<String, Object?>> _transcribeInWorker({
         stream.free();
       }
     }
-    return {'text': texts.join(' '), 'lang': detected};
+    return {'text': texts.fold('', _joinTranscripts), 'lang': detected};
   } catch (error) {
     return {'error': _describe(error)};
   }
+}
+
+/// Joins transcript parts with a space, except between two CJK characters,
+/// which are written without one.
+String _joinTranscripts(String before, String next) {
+  if (before.isEmpty) return next;
+  bool isCjk(int rune) =>
+      (rune >= 0x3000 && rune <= 0x9FFF) ||
+      (rune >= 0xAC00 && rune <= 0xD7AF) ||
+      (rune >= 0xF900 && rune <= 0xFAFF) ||
+      (rune >= 0xFF00 && rune <= 0xFFEF);
+  final joinTight = isCjk(before.runes.last) && isCjk(next.runes.first);
+  return joinTight ? '$before$next' : '$before $next';
 }
 
 /// About -50 dBFS. Speech, even whispered close to the phone, peaks far
@@ -375,7 +388,7 @@ sherpa.OfflineRecognizerConfig _recognizerConfig({
     'parakeet_tdt_v3_sherpa' => _parakeetConfig(modelPath),
     'qwen3_asr_sherpa' => _qwen3Config(modelPath),
     _ => throw LocalWhisperException(
-      '${_displayModelName(model)} does not run on Android.',
+      '${_displayModelName(model)} is not a Sherpa ONNX pack.',
     ),
   };
 }

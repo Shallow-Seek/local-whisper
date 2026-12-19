@@ -855,7 +855,7 @@ class _KeyboardHelpPanel extends StatelessWidget {
       title: 'Keyboard setup path',
       body: Platform.isAndroid
           ? 'Settings opens outside the app. Turn on Local Whisper Keyboard, return here, switch keyboards in the practice field, then tap Verify. The keyboard can insert your latest transcript into any app.'
-          : 'Settings opens outside the app. Add Local Whisper Keyboard, return here, switch keyboards in the practice field, then tap Verify. The keyboard does not need Full Access. Some apps block third-party keyboards in secure fields.',
+          : 'Settings opens outside the app. Add Local Whisper Keyboard, return here, switch keyboards in the practice field, then tap Verify. Allow Full Access so its 🎤 Dictate key can bring the text back. Some apps block third-party keyboards in secure fields.',
       color: AppPalette.sky,
     );
   }

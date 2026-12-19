@@ -215,10 +215,10 @@ void main() {
     expect(find.text('Smart punctuation cleanup'), findsOneWidget);
     expect(find.text('Remove filler words'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Keyboard'), 180);
-    // The iPhone keyboard runs without Full Access and cannot read app
-    // settings, so its toggles only appear on Android.
+    // The iPhone keyboard's toggles only appear on Android; iPhone explains
+    // the 🎤 Dictate key and its Full Access requirement instead.
     expect(find.text('Keyboard haptics'), findsNothing);
-    expect(find.textContaining('works without Full Access'), findsOneWidget);
+    expect(find.textContaining('needs Full Access'), findsOneWidget);
   });
 
   testWidgets('first launch shows onboarding and persists completion', (

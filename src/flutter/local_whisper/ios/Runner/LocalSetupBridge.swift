@@ -21,18 +21,50 @@ private final class BackgroundTaskBox: @unchecked Sendable {
   var rawValue = UIBackgroundTaskIdentifier.invalid.rawValue
 }
 
+/// The app group shared with the keyboard extension. AltStore and SideStore
+/// rename app groups when they re-sign the app (appending the team ID) and
+/// record the new names under `ALTAppGroups` in Info.plist, so prefer those
+/// and fall back to the group this project declares.
+enum SharedAppGroup {
+  static let declared = "group.info.gabrimatic.localWhisperFlutter"
+
+  static let identifier: String = {
+    let candidates =
+      (Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []) + [declared]
+    return candidates.first {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+    } ?? declared
+  }()
+}
+
 final class LocalSetupBridge: NSObject {
   static let shared = LocalSetupBridge()
 
-  private let appGroup = "group.info.gabrimatic.localWhisperFlutter"
+  private let appGroup = SharedAppGroup.identifier
   private let keychainService = "info.gabrimatic.localwhisper.remote"
   private var didRegister = false
   private var backgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
+  private var channel: FlutterMethodChannel?
+  /// Request id from a keyboard 🎤 tap that Flutter has not picked up yet.
+  private var pendingDictationId: String?
+
+  /// Handles `localwhisper://dictate?id=<request>` opened by the keyboard.
+  @discardableResult
+  func handle(url: URL) -> Bool {
+    guard url.scheme == "localwhisper", url.host == "dictate" else { return false }
+    let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+      .queryItems?.first { $0.name == "id" }?.value
+    guard let id, !id.isEmpty else { return false }
+    pendingDictationId = id
+    channel?.invokeMethod("dictationRequested", arguments: nil)
+    return true
+  }
 
   func register(with messenger: FlutterBinaryMessenger) {
     guard !didRegister else { return }
     didRegister = true
     let method = FlutterMethodChannel(name: "local_whisper/setup", binaryMessenger: messenger)
+    channel = method
     method.setMethodCallHandler { [weak self] call, result in
       guard let self else {
         return result(FlutterError(code: "released", message: "Setup bridge released", details: nil))
@@ -88,9 +120,33 @@ final class LocalSetupBridge: NSObject {
       }
     case "secretDelete":
       result(deleteSecret(account: args?["account"] as? String ?? ""))
+    case "takePendingDictation":
+      result(pendingDictationId)
+      pendingDictationId = nil
+    case "completeDictation":
+      completeDictation(id: args?["id"] as? String ?? "", text: args?["text"] as? String ?? "")
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// Leaves the transcript where the keyboard picks it up when the user
+  /// returns to the app they were typing in: the shared app group, and the
+  /// pasteboard tagged with the request id in case re-signing left the app
+  /// group unshared.
+  private func completeDictation(id: String, text: String) {
+    guard !id.isEmpty else { return }
+    UIPasteboard.general.setItems(
+      [[
+        UTType.utf8PlainText.identifier: text,
+        "info.gabrimatic.localwhisper.dictation-id": Data(id.utf8),
+      ]],
+      options: [.localOnly: true]
+    )
+    guard let defaults = UserDefaults(suiteName: appGroup) else { return }
+    defaults.set(text, forKey: "dictation.resultText")
+    defaults.set(id, forKey: "dictation.resultId")
   }
 
   private func markKeyboardOpened() {

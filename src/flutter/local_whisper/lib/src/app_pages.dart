@@ -2041,7 +2041,7 @@ class SettingsPage extends StatelessWidget {
               ] else ...[
                 const SizedBox(height: 10),
                 Text(
-                  'The $_deviceLabel keyboard works without Full Access, so it cannot read your transcripts or these settings. Copy text here and paste it.',
+                  'Tap 🎤 Dictate on the keyboard to record here and send the text back. It needs Full Access for Local Whisper Keyboard in Settings.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ],

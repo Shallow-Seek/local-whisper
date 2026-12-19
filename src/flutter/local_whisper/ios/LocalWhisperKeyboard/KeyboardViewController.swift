@@ -1,10 +1,38 @@
 import UIKit
 
-/// The keyboard runs without Full Access. Apple then gives it no shared
-/// container with the app, no pasteboard and no sound or haptic feedback, so
-/// it offers Verify, punctuation and editing keys and reads no app data.
+/// The app group shared with Local Whisper. AltStore and SideStore rename app
+/// groups when they re-sign (appending the team ID) and record the new names
+/// under `ALTAppGroups` in Info.plist; read the extension's own and the
+/// containing app's, then fall back to the group this project declares.
+private enum SharedAppGroup {
+  static let declared = "group.info.gabrimatic.localWhisperFlutter"
+
+  static let identifier: String = {
+    let containingApp = Bundle(
+      url: Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    )
+    let renamed = [Bundle.main, containingApp]
+      .compactMap { $0?.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] }
+      .flatMap { $0 }
+    return (renamed + [declared]).first {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+    } ?? declared
+  }()
+}
+
+/// Verify, punctuation and editing keys, plus 🎤 Dictate, which needs Full
+/// Access: without it Apple gives the keyboard no shared container with the
+/// app and no pasteboard, so the transcript has no way back.
 final class KeyboardViewController: UIInputViewController {
   private let verificationToken = "[[LOCAL_WHISPER_KEYBOARD_VERIFIED]]"
+  private let appGroup = SharedAppGroup.identifier
+  private let idleSubtitle = "Tap 🎤 to dictate"
+  private let subtitle = UILabel()
+  private var dictationPoll: Timer?
+  private var dictationPollStartedAt = Date()
+  /// Pasteboard type the app tags its transcript with, holding the request
+  /// id. Used when the app group turns out not to be shared after re-signing.
+  private let dictationIdType = "info.gabrimatic.localwhisper.dictation-id"
   private let accent = UIColor(red: 117 / 255, green: 227 / 255, blue: 190 / 255, alpha: 1.0)
   private let panel = UIColor(red: 22 / 255, green: 26 / 255, blue: 29 / 255, alpha: 1.0)
   private let surface = UIColor(red: 44 / 255, green: 50 / 255, blue: 57 / 255, alpha: 1.0)
@@ -26,6 +54,26 @@ final class KeyboardViewController: UIInputViewController {
     // accessibility sizes.
     view.maximumContentSizeCategory = .extraExtraExtraLarge
     buildKeyboard()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // Inserting before the keyboard is back on screen can run before the
+    // host text field is attached again, and the text is silently dropped.
+    if pendingDictationId != nil {
+      subtitle.text = "Waiting for text from Local Whisper…"
+      startDictationPoll()
+    }
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    stopDictationPoll()
+  }
+
+  override func textDidChange(_ textInput: UITextInput?) {
+    super.textDidChange(textInput)
+    insertFinishedDictation()
   }
 
   private func buildKeyboard() {
@@ -73,13 +121,13 @@ final class KeyboardViewController: UIInputViewController {
     title.adjustsFontForContentSizeCategory = true
     title.textColor = .white
 
-    let subtitle = UILabel()
-    subtitle.text = "Dictate in the app, then paste here"
+    subtitle.text = idleSubtitle
     subtitle.font = .preferredFont(forTextStyle: .caption2)
     subtitle.adjustsFontForContentSizeCategory = true
     subtitle.textColor = UIColor.white.withAlphaComponent(0.66)
     subtitle.adjustsFontSizeToFitWidth = true
     subtitle.minimumScaleFactor = 0.8
+    subtitle.numberOfLines = 2
 
     let labels = UIStackView(arrangedSubviews: [title, subtitle])
     labels.axis = .vertical
@@ -90,15 +138,22 @@ final class KeyboardViewController: UIInputViewController {
       "Verify",
       spoken: "Verify keyboard setup",
       action: #selector(verifySetup),
+      style: .utility
+    )
+    verifyButton.widthAnchor.constraint(equalToConstant: 60).isActive = true
+    let dictateButton = key(
+      "🎤 Dictate",
+      spoken: "Dictate",
+      action: #selector(startDictation),
       style: .accent
     )
-    verifyButton.widthAnchor.constraint(equalToConstant: 108).isActive = true
+    dictateButton.widthAnchor.constraint(equalToConstant: 112).isActive = true
 
-    let row = UIStackView(arrangedSubviews: [labels, verifyButton])
+    let row = UIStackView(arrangedSubviews: [labels, dictateButton, verifyButton])
     row.axis = .horizontal
     row.alignment = .center
     row.distribution = .fill
-    row.spacing = 12
+    row.spacing = 8
     return row
   }
 
@@ -179,6 +234,114 @@ final class KeyboardViewController: UIInputViewController {
 
   @objc private func advanceKeyboard() {
     advanceToNextInputMode()
+  }
+
+  // MARK: Dictation
+  //
+  // Keyboards cannot use the microphone, so 🎤 opens Local Whisper with a
+  // request id. The app records, transcribes, and leaves the text in the
+  // shared app group under that id; when the user taps ◀ back to this app,
+  // the keyboard inserts it.
+
+  private var sharedDefaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
+
+  private var pendingDictationId: String? {
+    sharedDefaults?.string(forKey: "dictation.requestId")
+  }
+
+  @objc private func startDictation() {
+    guard hasFullAccess, let defaults = sharedDefaults else {
+      subtitle.text = "Allow Full Access in Settings to dictate"
+      return
+    }
+    let id = UUID().uuidString
+    defaults.removeObject(forKey: "dictation.resultId")
+    defaults.removeObject(forKey: "dictation.resultText")
+    defaults.set(id, forKey: "dictation.requestId")
+    guard let url = URL(string: "localwhisper://dictate?id=\(id)"), openContainingApp(url) else {
+      subtitle.text = "Open Local Whisper to dictate"
+      return
+    }
+    subtitle.text = "Speak in Local Whisper, then tap ◀"
+    startDictationPoll()
+  }
+
+  /// Inserts the transcript for the pending request once the app has left it.
+  private func insertFinishedDictation() {
+    guard
+      isViewLoaded, view.window != nil,
+      let defaults = sharedDefaults,
+      let id = defaults.string(forKey: "dictation.requestId"),
+      let text = finishedDictationText(for: id, defaults: defaults)
+    else { return }
+    defaults.removeObject(forKey: "dictation.requestId")
+    defaults.removeObject(forKey: "dictation.resultId")
+    defaults.removeObject(forKey: "dictation.resultText")
+    stopDictationPoll()
+    subtitle.text = idleSubtitle
+    textDocumentProxy.insertText(text)
+  }
+
+  private func finishedDictationText(for id: String, defaults: UserDefaults) -> String? {
+    if defaults.string(forKey: "dictation.resultId") == id,
+      let text = defaults.string(forKey: "dictation.resultText")
+    {
+      return text
+    }
+    // The app also puts the transcript on the pasteboard, tagged with the
+    // request id, in case the app group is not shared between the two.
+    let pasteboard = UIPasteboard.general
+    guard
+      pasteboard.contains(pasteboardTypes: [dictationIdType]),
+      let tag = pasteboard.data(forPasteboardType: dictationIdType),
+      String(decoding: tag, as: UTF8.self) == id
+    else { return nil }
+    return pasteboard.string
+  }
+
+  /// Checks for the transcript while the keyboard is visible, in case it
+  /// arrives after the user is already back (transcription still running).
+  private func startDictationPoll() {
+    stopDictationPoll()
+    dictationPollStartedAt = Date()
+    dictationPoll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+      guard let self else { return }
+      let waited = Date().timeIntervalSince(self.dictationPollStartedAt)
+      if waited > 600 {
+        self.stopDictationPoll()
+        return
+      }
+      self.insertFinishedDictation()
+      if waited > 15, self.dictationPoll != nil, self.view.window != nil {
+        // Shown so a failed handoff can be told apart from a slow one.
+        self.subtitle.text = "No text yet · \(self.appGroup)"
+      }
+    }
+  }
+
+  private func stopDictationPoll() {
+    dictationPoll?.invalidate()
+    dictationPoll = nil
+  }
+
+  /// `UIApplication.shared` is unavailable to extensions, so find the
+  /// application through the responder chain and call
+  /// `open(_:options:completionHandler:)` through the Objective-C runtime.
+  private func openContainingApp(_ url: URL) -> Bool {
+    typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
+    let selector = NSSelectorFromString("openURL:options:completionHandler:")
+    var responder: UIResponder? = self
+    while let current = responder {
+      if current is UIApplication,
+        let method = class_getInstanceMethod(type(of: current), selector)
+      {
+        let open = unsafeBitCast(method_getImplementation(method), to: OpenURL.self)
+        open(current, selector, url as NSURL, NSDictionary(), nil)
+        return true
+      }
+      responder = current.next
+    }
+    return false
   }
 
   @objc private func verifySetup() {

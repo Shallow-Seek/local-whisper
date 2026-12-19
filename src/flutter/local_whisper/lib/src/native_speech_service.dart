@@ -129,7 +129,8 @@ class NativeSpeechService {
     required LocalModel model,
     required TranscriptionLanguage language,
   }) async {
-    if (Platform.isAndroid) {
+    // Sherpa ONNX packs run in Dart, on iPhone as well as Android.
+    if (Platform.isAndroid || model.runtime == ModelRuntime.sherpaOnnx) {
       try {
         return await _sherpa.transcribeFile(
           audioPath: audio.path,
@@ -163,10 +164,8 @@ class NativeSpeechService {
   }
 
   Future<void> cancelTranscription() async {
-    if (Platform.isAndroid) {
-      _sherpa.cancel();
-      return;
-    }
+    _sherpa.cancel();
+    if (Platform.isAndroid) return;
     try {
       await _method.invokeMethod<void>('cancelTranscription');
     } catch (_) {}
@@ -176,13 +175,11 @@ class NativeSpeechService {
   Future<void> prepareModel(LocalModel model) async {
     final path = model.localPath ?? '';
     if (path.isEmpty) return;
-    if (Platform.isAndroid) {
-      if (model.runtime == ModelRuntime.sherpaOnnx) {
-        await _sherpa.prepare(model: model.id, modelPath: path);
-      }
+    if (model.runtime == ModelRuntime.sherpaOnnx) {
+      await _sherpa.prepare(model: model.id, modelPath: path);
       return;
     }
-    if (model.runtime == ModelRuntime.whisperKit) {
+    if (Platform.isIOS && model.runtime == ModelRuntime.whisperKit) {
       await _method.invokeMethod<void>('prepareModel', {
         'model': model.id,
         'modelPath': path,
@@ -192,8 +189,8 @@ class NativeSpeechService {
 
   /// Unloads the model and deletes any compiled copy made from it.
   Future<void> releaseModel(LocalModel model) async {
-    if (Platform.isAndroid) {
-      _sherpa.release(model.id);
+    _sherpa.release(model.id);
+    if (Platform.isAndroid || model.runtime == ModelRuntime.sherpaOnnx) {
       return;
     }
     try {
