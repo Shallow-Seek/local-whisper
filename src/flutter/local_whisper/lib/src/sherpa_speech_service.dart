@@ -343,7 +343,7 @@ Future<Map<String, Object?>> _transcribeInWorker({
         stream.free();
       }
     }
-    return {'text': texts.fold('', _joinTranscripts), 'lang': detected};
+    return {'text': texts.fold<String>('', _joinTranscripts), 'lang': detected};
   } catch (error) {
     return {'error': _describe(error)};
   }
