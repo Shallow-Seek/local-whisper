@@ -301,8 +301,20 @@ void main() {
 
     expect(find.text('Model packs'), findsOneWidget);
     expect(find.text('Apple SpeechTranscriber'), findsOneWidget);
-    expect(find.text('Remote server'), findsOneWidget);
     expect(find.text('WhisperKit Large v3 Turbo'), findsWidgets);
+    // The Sherpa ONNX packs list on iPhone too, so the remote server sits
+    // below the first screen of the sheet.
+    await tester.scrollUntilVisible(
+      find.text('Remote server'),
+      200,
+      scrollable: find
+          .ancestor(
+            of: find.text('Apple SpeechTranscriber'),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('Remote server'), findsOneWidget);
     expect(find.text('Set up Local Whisper'), findsOneWidget);
   });
 
